@@ -3,4 +3,5 @@ node_modules/
 migration-reports/
 storage/
 /Ejemplos clientes/
+/Ejemplos clientes*.zip
 .DS_Store

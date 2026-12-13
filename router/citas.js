@@ -113,9 +113,6 @@ router.post("/dateCreate", async (req, res) => {
     if (!customeDate) {
       return res.status(404).json({ message: "Cliente no encontrado" });
     }
-    if (customeDate.archivedAt) {
-      return res.status(409).json({ message: "El paciente está archivado. Restáuralo para darle citas." });
-    }
     const fitsAllowedSchedule = clinic.allowOutsideHours
       ? appointmentFitsExtendedSchedule({
           start: parsedDate,
@@ -356,9 +353,6 @@ router.put("/update", async (req, res) => {
     }
     if (!customeDate) {
       return res.status(404).json({ message: "Cliente no encontrado" });
-    }
-    if (customeDate.archivedAt) {
-      return res.status(409).json({ message: "El paciente está archivado. Restáuralo para darle citas." });
     }
     const fitsAllowedSchedule = clinic.allowOutsideHours
       ? appointmentFitsExtendedSchedule({

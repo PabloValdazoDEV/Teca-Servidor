@@ -11,6 +11,7 @@ const practitioners = require("./practitioners");
 const system = require("./system");
 const appConfig = require("./appConfig");
 const team = require("./team");
+const sync = require("./sync");
 
 router.use("/citas", citas)
 router.use("/customers", customers)
@@ -21,6 +22,8 @@ router.use("/practitioners", practitioners)
 router.use("/system-status", system)
 router.use("/app-config", appConfig)
 router.use("/team", team)
+// Antes que "/" (auth): las rutas del auxiliar usan su propio token.
+router.use("/sync", sync)
 router.use("/", auth);
 
 module.exports = router;

@@ -1,9 +1,8 @@
 # Despliegue de TECA en Ubuntu con Plesk
 
-Esta guía publica el frontend, el runtime de LibreOffice WebAssembly y la API bajo el mismo origen HTTPS. El esquema recomendado es:
+Esta guía publica el frontend y la API bajo el mismo origen HTTPS. El esquema recomendado es:
 
 - `https://teca.example.com/`: frontend estático.
-- `https://teca.example.com/office/runtime/`: LibreOffice WebAssembly, sin CDN.
 - `https://teca.example.com/api/`: proxy interno a Express en `127.0.0.1:3000`.
 - PostgreSQL y los documentos clínicos no son públicos.
 
@@ -22,7 +21,7 @@ Instala una versión LTS de Node compatible con las dependencias, PostgreSQL y l
 
 El usuario que ejecuta Express debe tener lectura y escritura en `documents`, y solo lectura en `templates`. Los archivos deben mantenerse privados; no crees alias web hacia esos directorios.
 
-El runtime WebAssembly ocupa aproximadamente 250 MB en disco, pero se ejecuta en el navegador. En un servidor de 4 GB no hay que instalar ni ejecutar LibreOffice nativo.
+Los documentos de los clientes no se editan en el servidor: se abren con el Word y el Excel del ordenador de la clínica a través del auxiliar de TECA (ver «Ordenador del Excel maestro»).
 
 ## 2. Copia de seguridad antes de actualizar
 
@@ -92,6 +91,7 @@ npx prisma db execute --file prisma/clinic_pricing_backup_update.sql --schema pr
 npx prisma db execute --file prisma/customer_archive_update.sql --schema prisma/schema.prisma
 npx prisma db execute --file prisma/access_log_update.sql --schema prisma/schema.prisma
 npx prisma db execute --file prisma/user_access_update.sql --schema prisma/schema.prisma
+npx prisma db execute --file prisma/excel_sync_update.sql --schema prisma/schema.prisma
 npx prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
 ```
 
@@ -108,25 +108,22 @@ No vuelvas a ejecutar `security_schema_update.sql` sobre una base ya actualizada
 
 Ejecuta `app.js` con la extensión Node.js de Plesk o con un servicio que reinicie el proceso si falla. Debe escuchar únicamente en `127.0.0.1:3000`; no abras ese puerto en el cortafuegos. Tras cada despliegue reinicia el proceso desde Plesk.
 
-## 4. Frontend y LibreOffice en el navegador
+## 4. Frontend
 
 En el equipo de compilación o en el servidor:
 
 ```sh
 npm ci
-npm run office:runtime
 VITE_API_URL=https://teca.example.com/api npm run build
 ```
 
-No definas `VITE_ZETA_OFFICE_RUNTIME_URL` en producción. Publica todo `dist/` en `httpdocs`, incluido `dist/office/runtime/`. No subas el runtime a un CDN ni a un servicio externo.
+Publica todo `dist/` en `httpdocs`. Si venías de una versión con editor LibreOffice, borra `httpdocs/office/` (unos 330 MB): ya no se usa, y cada navegador elimina solo la copia que guardó.
 
 El proxy conserva `/api` en el navegador y lo elimina antes de llegar a Express. En “Apache & nginx Settings” del dominio, establece `client_max_body_size 30m` y añade el equivalente de estas directivas nginx, adaptándolo si Plesk ya gestiona algún bloque `location`:
 
 ```nginx
 client_max_body_size 30m;
 
-add_header Cross-Origin-Opener-Policy "same-origin" always;
-add_header Cross-Origin-Embedder-Policy "require-corp" always;
 add_header X-Content-Type-Options "nosniff" always;
 add_header Referrer-Policy "no-referrer" always;
 add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
@@ -144,34 +141,7 @@ location ^~ /api/ {
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_read_timeout 300s;
 }
-
-location ^~ /office/runtime/ {
-    types {
-        application/javascript js;
-        application/wasm wasm;
-        application/octet-stream data metadata;
-        application/json json;
-    }
-    # Sirve las copias .gz que genera `npm run office:runtime` (≈80 MB en vez de ≈260 MB).
-    gzip_static on;
-    try_files $uri =404;
-    expires 30d;
-}
-
-# El manifiesto marca la versión del runtime: nunca debe quedarse en caché.
-location = /office/runtime/manifest.json {
-    default_type application/json;
-    add_header Cache-Control "no-cache" always;
-    try_files $uri =404;
-}
-
-location = /office/sw.js {
-    add_header Cache-Control "no-cache" always;
-    try_files $uri =404;
-}
 ```
-
-El editor guarda el runtime en el navegador (Cache Storage + service worker `/office/sw.js`): cada equipo lo descarga **una sola vez** por versión, y la app lo precarga en segundo plano tras iniciar sesión (no en móviles ni con ahorro de datos). Si se actualiza el runtime, ejecuta `npm run office:manifest` antes de compilar para regenerar `manifest.json` y las copias `.gz`; los navegadores detectarán la nueva versión solos.
 
 Para el enrutamiento SPA, configura una reescritura hacia `/index.html` solo cuando el archivo o directorio solicitado no exista. Con Apache detrás de Plesk, coloca esto en `httpdocs/.htaccess`:
 
@@ -182,7 +152,6 @@ RewriteCond %{REQUEST_URI} !^/api/
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^ index.html [L]
-AddType application/wasm .wasm
 ```
 
 No añadas un segundo `location /` si la plantilla nginx de Plesk ya lo define. Valida siempre la configuración antes de aplicarla y conserva el proxy HTTPS de Plesk.
@@ -193,21 +162,28 @@ Comprueba desde una sesión privada del navegador:
 
 ```sh
 curl -I https://teca.example.com/
-curl -I https://teca.example.com/office/runtime/soffice.wasm
 curl -I https://teca.example.com/api/system-status
 ```
 
-Comprueba también que `curl -sI -H 'Accept-Encoding: gzip' https://teca.example.com/office/runtime/soffice.wasm` devuelve `Content-Encoding: gzip`.
-
-El archivo `soffice.wasm` debe responder `200`, con `Content-Type: application/wasm`, `Cross-Origin-Opener-Policy: same-origin` y `Cross-Origin-Embedder-Policy: require-corp`. `/api/system-status` debe responder `401` sin sesión; tras iniciar sesión como administrador, la pantalla de estado debe confirmar base de datos, almacenamiento y correo.
+`/api/system-status` debe responder `401` sin sesión; tras iniciar sesión como administrador, la pantalla de estado debe confirmar base de datos, almacenamiento y correo.
 
 Finalmente verifica:
 
 1. Inicio y cierre de sesión, incluida la opción de 30 días.
 2. Creación y edición de una cita.
-3. Creación de las tres plantillas sin duplicados.
-4. Apertura real de un Word y un Excel en el editor del navegador.
-5. Guardado de ambos y aparición de una nueva versión descargable.
-6. Exportación ZIP y presencia de `Pacientes/PACIENTES.xlsx`, adjuntos y `manifest.json`.
+3. En el ordenador del Excel, «Clientes → Carpeta de TECA» indica carpeta elegida y servidor conectado.
+4. Abrir un Word y un Excel desde «Documentación» de un cliente: se abren con Word y Excel del ordenador.
+5. Crear un cliente en TECA: aparece en `PACIENTES.xlsm` con su carpeta y plantillas en `Datos adjuntos`.
 
 Los `.xlsm` se conservan como originales/versiones; no habilites ni ejecutes sus macros. Supervisa espacio libre, PostgreSQL, el proceso Node y el tamaño de `/var/lib/teca/documents`. Rota logs y conserva al menos una copia externa cifrada.
+
+## Ordenador del Excel maestro
+
+Los clientes salen del Excel maestro (`Pacientes\PACIENTES.xlsm`) del ordenador de la clínica. En ese ordenador se instala el auxiliar de TECA (`Teca-Auxiliar`, ver su `README.md`). Desde TECA, en **Clientes → Carpeta de TECA**: elegir la carpeta principal y pulsar **Conectar con el servidor**. El auxiliar envía al servidor solo nombre, carpeta y teléfonos de cada fila, al guardar el Excel y cada 3 minutos, y añade al Excel los clientes creados en TECA.
+
+El servidor ya no guarda datos personales ni documentos. Para borrar los que quedaron de la importación, después de hacer copia de PostgreSQL y de `DOCUMENT_STORAGE_PATH`:
+
+```sh
+npm run cleanup:plan                          # solo cuenta lo que se borraría
+npm run cleanup:apply -- --confirmo-borrado   # irreversible
+```

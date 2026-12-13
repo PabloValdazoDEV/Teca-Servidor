@@ -10,7 +10,7 @@ const {
 } = require("../config/legacyPaths");
 const { createStoredDocument } = require("../services/documentStorage");
 const { buildLegacyMatchPlan } = require("../services/legacyMatching");
-const { parsePhoneText } = require("../utils/phone");
+const { legacyPhones } = require("../utils/excelPhones");
 
 function pathOption(name) {
   const prefix = `${name}=`;
@@ -93,40 +93,6 @@ function legacyFolderHint(value) {
 function legacyProvince(value) {
   const normalized = normalizedText(value);
   return normalized ? PROVINCES.get(normalized) || "OTRO" : null;
-}
-
-// Columnas C (teléfono) y D (móvil) del Excel antiguo: cada casilla puede traer
-// una nota ("/ MADRE") o dos números. Se separa prefijo y número para poder
-// llamar desde el móvil; lo que no se reconoce queda como texto y se informa.
-function legacyPhones(landlineValue, mobileValue) {
-  const phones = [];
-  const toReview = [];
-  [[landlineValue, "Teléfono", "LANDLINE"], [mobileValue, "Móvil", "MOBILE"]].forEach(([value, label, kind]) => {
-    const text = optionalText(value, 160);
-    if (!text) return;
-    const { numbers } = parsePhoneText(text);
-    if (!numbers.length) {
-      phones.push({ label, kind, rawValue: text, countryCode: "+34", phoneNumber: null, isCommunicationPhone: false });
-      toReview.push({ column: label, value: text });
-      return;
-    }
-    numbers.forEach((number, index) => {
-      phones.push({
-        label: index === 0 ? label : `${label} ${index + 1}`,
-        kind,
-        rawValue: text,
-        countryCode: number.countryCode,
-        phoneNumber: BigInt(number.phoneNumber),
-        isCommunicationPhone: false,
-      });
-    });
-  });
-  const preferred =
-    phones.find((phone) => phone.kind === "MOBILE" && phone.phoneNumber) ||
-    phones.find((phone) => phone.phoneNumber) ||
-    phones[0];
-  if (preferred) preferred.isCommunicationPhone = true;
-  return { phones, toReview };
 }
 
 function parseLegacyRows(sheet) {

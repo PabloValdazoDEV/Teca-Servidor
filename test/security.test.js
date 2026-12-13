@@ -539,7 +539,11 @@ test("customer creation accepts a name without optional personal data", async (t
     .expect(201);
 
   assert.equal(response.body.customer.fullName, "Ana Pérez");
-  assert.equal(customerData.dateBirth, null);
+  // Los datos personales viven en el Excel maestro: el servidor no los guarda y el
+  // cliente queda pendiente de añadirse al Excel.
+  assert.equal("dateBirth" in customerData, false);
+  assert.equal("weight" in customerData, false);
+  assert.equal(customerData.excelPending, true);
   assert.equal(customerData.emailAddress, null);
   assert.equal(customerData.phones, undefined);
 });

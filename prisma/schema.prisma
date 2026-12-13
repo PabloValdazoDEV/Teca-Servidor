@@ -241,13 +241,19 @@ model Customer {
   appointments           Date[]
   phones                 PhoneNumber[]
   legacyFolderName       String?
+  // Fila del cliente en el Excel maestro (PACIENTES.xlsm); es su identificador allí.
   legacySourceRow        Int?                    @unique
+  // Creado en TECA y todavía no añadido al Excel por el auxiliar del ordenador.
+  excelPending           Boolean                 @default(false)
+  // Teléfono 1 y móvil tal como están en el Excel en la última sincronización.
+  excelPhonesRaw         String?
   archivedAt             DateTime?
   archivedById           String?
   createdAt              DateTime                @default(now())
   updatedAt              DateTime                @updatedAt
 
   @@index([archivedAt])
+  @@index([excelPending])
 }
 
 model Date {
@@ -354,4 +360,17 @@ model AccessLog {
 
   @@index([customerId, createdAt])
   @@index([userId, createdAt])
+}
+
+// Ordenador con el Excel maestro autorizado a sincronizar clientes (auxiliar de TECA).
+// Solo se guarda el hash del token.
+model SyncDevice {
+  id          String    @id @default(uuid())
+  name        String
+  tokenHash   String    @unique
+  createdById String?
+  createdAt   DateTime  @default(now())
+  lastSeenAt  DateTime?
+  lastSyncAt  DateTime?
+  revokedAt   DateTime?
 }

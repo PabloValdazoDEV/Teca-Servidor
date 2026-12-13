@@ -7,14 +7,20 @@ const {
   CustomerValidationError,
   normalizeCustomerInput,
 } = require("../utils/customerValidation");
-const { materializePatientTemplates } = require("../services/documentStorage");
 const preferredCommunications = require("../config/preferredCommunications");
 const { logAccess } = require("../services/accessLog");
 
 router.use(authMiddleware);
 
+// El servidor solo guarda lo necesario para gestionar citas. El resto de datos
+// personales vive en el Excel maestro del ordenador de la clínica.
+const serverCustomerData = (customer) => ({
+  fullName: customer.fullName,
+  emailAddress: customer.emailAddress,
+  preferredCommunication: customer.preferredCommunication,
+});
+
 const { requireRole } = authMiddleware;
-const isAdminUser = (user) => ["SUPERADMIN", "ADMIN"].includes(user?.role);
 
 router.post("/create", async (req, res) => {
   try {
@@ -27,28 +33,19 @@ router.post("/create", async (req, res) => {
         ? "PHONE"
         : null,
     });
+    // El auxiliar del ordenador del Excel lo añadirá como fila nueva (con su carpeta y
+    // plantillas) y le asignará su número de fila.
     const createdCustomer = await prisma.customer.create({
       data: {
-        ...customer,
+        ...serverCustomerData(customer),
+        excelPending: true,
         ...(phones.length
           ? { phones: { createMany: { data: phones } } }
           : {}),
       },
     });
 
-    let templatesCreated = 0;
-    try {
-      const templates = await materializePatientTemplates({
-        prisma,
-        customerId: createdCustomer.id,
-        createdById: req.user.id,
-      });
-      templatesCreated = templates.length;
-    } catch (templateError) {
-      console.error("Patient templates could not be materialized", templateError);
-    }
-
-    return res.status(201).json({ customer: createdCustomer, templatesCreated });
+    return res.status(201).json({ customer: createdCustomer });
   } catch (error) {
     if (error instanceof CustomerValidationError) {
       return res.status(400).json({ message: error.message });
@@ -70,11 +67,6 @@ router.get("/all", async (req, res) => {
     .replace(/\p{Diacritic}/gu, "")
     .toLowerCase();
   const digits = search.replace(/\D/g, "");
-  const showArchived = req.query.archived === "true";
-
-  if (showArchived && !isAdminUser(req.user)) {
-    return res.status(403).json({ message: "Insufficient permissions" });
-  }
 
   try {
     let response;
@@ -86,8 +78,7 @@ router.get("/all", async (req, res) => {
           customer."fullName"
         FROM "Customer" customer
         LEFT JOIN "PhoneNumber" phone ON phone."customerId" = customer."id"
-        WHERE (customer."archivedAt" IS NOT NULL) = ${showArchived}
-          AND (
+        WHERE (
             strpos(
                 translate(lower(COALESCE(customer."fullName", '')), 'áéíóúüñ', 'aeiouun'),
                 ${normalizedSearch}
@@ -122,7 +113,6 @@ router.get("/all", async (req, res) => {
       response = orderedIds.map((id) => customersById.get(id)).filter(Boolean);
     } else {
       response = await prisma.customer.findMany({
-        where: { archivedAt: showArchived ? { not: null } : null },
         include: { phones: true },
         skip: offset,
         take: 10,
@@ -164,8 +154,7 @@ router.get("/search", async (req, res) => {
         customer."customerNumber"
       FROM "Customer" customer
       LEFT JOIN "PhoneNumber" phone ON phone."customerId" = customer."id"
-      WHERE customer."archivedAt" IS NULL
-        AND (
+      WHERE (
           strpos(
               translate(lower(COALESCE(customer."fullName", '')), 'áéíóúüñ', 'aeiouun'),
               ${normalizedQuery}
@@ -322,7 +311,7 @@ router.put("/edit", async (req, res)=>{
 
         const existingCustomer = await prisma.customer.findUnique({
           where: { id },
-          select: { preferredCommunication: true },
+          select: { preferredCommunication: true, legacySourceRow: true, phones: true },
         });
         if (!existingCustomer) {
           return res.status(404).json({ message: "Cliente no encontrado" });
@@ -340,11 +329,40 @@ router.put("/edit", async (req, res)=>{
         const { customer, phones } = normalizeCustomerInput(req.body, {
           enabledPreferredCommunications,
         });
+        // Si el cliente ya está en el Excel, el nombre y los teléfonos se cambian allí
+        // (desde el ordenador del Excel) y llegan con la sincronización. Aquí solo se
+        // guarda el email, la forma de contacto y qué teléfono usar para avisos.
+        const excelManaged = existingCustomer.legacySourceRow !== null;
+        const data = serverCustomerData(customer);
+        if (excelManaged) delete data.fullName;
+
         const updatedCustomer = await prisma.$transaction(async (transaction) => {
           const updated = await transaction.customer.update({
             where: { id },
-            data: customer,
+            data,
           });
+
+          if (excelManaged) {
+            const chosen = phones.find((phone) => phone.isCommunicationPhone);
+            const match =
+              chosen &&
+              existingCustomer.phones.find((phone) =>
+                chosen.phoneNumber
+                  ? String(phone.phoneNumber) === String(chosen.phoneNumber)
+                  : phone.rawValue === chosen.rawValue
+              );
+            if (match) {
+              await transaction.phoneNumber.updateMany({
+                where: { customerId: id },
+                data: { isCommunicationPhone: false },
+              });
+              await transaction.phoneNumber.update({
+                where: { id: match.id },
+                data: { isCommunicationPhone: true },
+              });
+            }
+            return updated;
+          }
 
           await transaction.phoneNumber.deleteMany({ where: { customerId: id } });
           if (phones.length) {
@@ -394,72 +412,5 @@ router.get("/:id/access-log", requireRole("SUPERADMIN", "ADMIN"), async (req, re
     return res.status(500).json({ message: "Server error" });
   }
 });
-
-// Los pacientes no se borran: la historia clínica debe conservarse. Archivar los
-// oculta del día a día (listados, buscador de citas) y se puede deshacer.
-router.post("/:id/archive", requireRole("SUPERADMIN", "ADMIN"), async (req, res) => {
-  const cancelFutureAppointments = req.body.cancelFutureAppointments === true;
-
-  try {
-    const customer = await prisma.customer.findUnique({
-      where: { id: req.params.id },
-      select: { id: true, archivedAt: true },
-    });
-    if (!customer) {
-      return res.status(404).json({ message: "Cliente no encontrado" });
-    }
-    if (customer.archivedAt) {
-      return res.status(409).json({ message: "El paciente ya está archivado" });
-    }
-
-    const futureWhere = { customerId: customer.id, citaDate: { gte: new Date() } };
-    const futureAppointments = await prisma.date.count({ where: futureWhere });
-    if (futureAppointments > 0 && !cancelFutureAppointments) {
-      return res.status(409).json({
-        message: "El paciente tiene citas futuras",
-        code: "HAS_FUTURE_APPOINTMENTS",
-        futureAppointments,
-      });
-    }
-
-    const archived = await prisma.$transaction(async (transaction) => {
-      if (futureAppointments > 0) {
-        await transaction.date.deleteMany({ where: futureWhere });
-      }
-      return transaction.customer.update({
-        where: { id: customer.id },
-        data: { archivedAt: new Date(), archivedById: req.user.id },
-        select: { id: true, archivedAt: true },
-      });
-    });
-
-    logAccess(req, { action: "ARCHIVE_PATIENT", customerId: customer.id });
-    return res.json({
-      message: "Paciente archivado",
-      customer: archived,
-      cancelledAppointments: futureAppointments,
-    });
-  } catch (error) {
-    console.error("Customer archive failed", error);
-    return res.status(500).json({ message: "Server error" });
-  }
-});
-
-router.post("/:id/restore", requireRole("SUPERADMIN", "ADMIN"), async (req, res) => {
-  try {
-    const result = await prisma.customer.updateMany({
-      where: { id: req.params.id, archivedAt: { not: null } },
-      data: { archivedAt: null, archivedById: null },
-    });
-    if (result.count !== 1) {
-      return res.status(404).json({ message: "Paciente archivado no encontrado" });
-    }
-    logAccess(req, { action: "RESTORE_PATIENT", customerId: req.params.id });
-    return res.json({ message: "Paciente restaurado" });
-  } catch (error) {
-    console.error("Customer restore failed", error);
-    return res.status(500).json({ message: "Server error" });
-  }
-})
 
 module.exports = router;

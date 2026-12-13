@@ -181,45 +181,20 @@ test("se puede crear una cuenta sin agenda (recepción)", async (t) => {
   assert.equal(practitionerCreated, false);
 });
 
-test("un empleado no puede archivar pacientes ni ver los archivados", async (t) => {
-  const employee = user("EMPLOYEE");
-  stub(t, prisma.user, { findUnique: async () => employee });
-  const cookie = `teca_session=${tokenFor(employee.id)}`;
-
-  await request(app).post("/customers/c1/archive").set("Origin", origin).set("Cookie", cookie).send({}).expect(403);
-  await request(app).post("/customers/c1/restore").set("Origin", origin).set("Cookie", cookie).send({}).expect(403);
-  await request(app).get("/customers/all?archived=true").set("Cookie", cookie).expect(403);
-});
-
-test("archivar avisa de las citas futuras y solo las cancela si se confirma", async (t) => {
+test("los clientes ya no se archivan: no existen las rutas y el listado no filtra", async (t) => {
   const admin = user("ADMIN");
-  let deletedFuture = false;
-  let archivedData;
+  let listWhere;
   stub(t, prisma.user, { findUnique: async () => admin });
-  stub(t, prisma.customer, { findUnique: async () => ({ id: "c1", archivedAt: null }) });
-  stub(t, prisma.date, { count: async () => 2 });
-  stub(t, prisma, {
-    $transaction: async (callback) => callback({
-      date: { deleteMany: async () => { deletedFuture = true; } },
-      customer: { update: async ({ data }) => { archivedData = data; return { id: "c1", archivedAt: data.archivedAt }; } },
-    }),
+  stub(t, prisma.customer, {
+    update: async () => { throw new Error("no debe archivarse"); },
+    findMany: async (args) => { listWhere = args.where; return []; },
   });
   const cookie = `teca_session=${tokenFor(admin.id)}`;
 
-  const warning = await request(app).post("/customers/c1/archive").set("Origin", origin).set("Cookie", cookie).send({}).expect(409);
-  assert.equal(warning.body.futureAppointments, 2);
-  assert.equal(deletedFuture, false);
-
-  const done = await request(app)
-    .post("/customers/c1/archive")
-    .set("Origin", origin)
-    .set("Cookie", cookie)
-    .send({ cancelFutureAppointments: true })
-    .expect(200);
-  assert.equal(done.body.cancelledAppointments, 2);
-  assert.equal(deletedFuture, true);
-  assert.equal(archivedData.archivedById, admin.id);
-  assert.ok(archivedData.archivedAt instanceof Date);
+  await request(app).post("/customers/c1/archive").set("Origin", origin).set("Cookie", cookie).send({}).expect(404);
+  await request(app).post("/customers/c1/restore").set("Origin", origin).set("Cookie", cookie).send({}).expect(404);
+  await request(app).get("/customers/all?archived=true").set("Cookie", cookie).expect(200);
+  assert.equal(listWhere, undefined);
 });
 
 test("el borrado definitivo de pacientes ya no existe", async (t) => {
