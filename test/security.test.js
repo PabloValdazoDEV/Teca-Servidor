@@ -613,3 +613,16 @@ test("customer detail returns the nearest future appointment independently of hi
 
   assert.equal(responseWithoutFutureAppointment.body.nextAppointment, null);
 });
+
+test("en desarrollo se aceptan webs de la red local, nunca IPs públicas", () => {
+  const { isAllowedOrigin, isPrivateNetworkOrigin } = require("../config/security");
+  assert.equal(isPrivateNetworkOrigin("https://192.168.0.107:5173"), true);
+  assert.equal(isPrivateNetworkOrigin("http://10.0.0.5:5173"), true);
+  assert.equal(isPrivateNetworkOrigin("http://172.20.1.1:5173"), true);
+  assert.equal(isPrivateNetworkOrigin("http://172.32.1.1:5173"), false);
+  assert.equal(isPrivateNetworkOrigin("https://8.8.8.8"), false);
+  assert.equal(isPrivateNetworkOrigin("https://192.168.evil.com"), false);
+  // Los tests se ejecutan fuera de producción.
+  assert.equal(isAllowedOrigin("https://192.168.0.107:5173"), true);
+  assert.equal(isAllowedOrigin("https://malicioso.example"), false);
+});

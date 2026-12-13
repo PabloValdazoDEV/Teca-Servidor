@@ -82,13 +82,30 @@ const refreshCookieName = isProduction
   : "teca_remember";
 const rememberTtlSeconds = 30 * 24 * 60 * 60;
 
+// Solo en desarrollo: la web de pruebas abierta desde otro equipo de la red local
+// (npm run dev:lan en Teca-Cliente) cambia de dirección cuando cambia la IP del
+// ordenador, así que se acepta cualquier IP privada (10.x, 172.16-31.x, 192.168.x).
+function isPrivateNetworkOrigin(origin) {
+  const { hostname } = new URL(origin);
+  const parts = hostname.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return false;
+  }
+  return (
+    parts[0] === 10 ||
+    (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+    (parts[0] === 192 && parts[1] === 168)
+  );
+}
+
 function isAllowedOrigin(origin) {
   if (!origin) {
     return false;
   }
 
   try {
-    return allowedOrigins.has(normalizeOrigin(origin));
+    const normalized = normalizeOrigin(origin);
+    return allowedOrigins.has(normalized) || (!isProduction && isPrivateNetworkOrigin(normalized));
   } catch {
     return false;
   }
@@ -125,6 +142,7 @@ module.exports = {
   getRefreshCookieOptions,
   getSessionCookieOptions,
   isAllowedOrigin,
+  isPrivateNetworkOrigin,
   isProduction,
   jwtAudience: process.env.JWT_AUDIENCE || "teca-web",
   jwtIssuer: process.env.JWT_ISSUER || "teca-api",
